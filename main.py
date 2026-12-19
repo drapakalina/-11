@@ -1,216 +1,148 @@
-
-import json
 import os
-import random
-import time
-from datetime import datetime
+import requests
 
 NAME = "АІДА"
-DELAY = 0.02
-USER_FILE = "user.json"
-NOTES_FILE = "notes.txt"
-
-TOPICS = {
-    "exit": ["вихід", "стоп", "бувай"],
-    "help": ["допомога", "help", "що вмієш"],
-    "add_note": ["запиши", "запам'ятай"],
-    "read_notes": ["прочитай мої нотатки", "мої нотатки"],
-    "clear_notes": ["очисти нотатки"],
-    "my_name": ["як мене звати", "моє ім'я"],
-    "favorite": ["моя улюблена тема"],
-    "color": ["мій улюблений колір"],
-    "greeting": ["привіт", "вітаю", "добрий день"],
-    "time": ["котра година", "скільки часу"],
-    "joke": ["жарт", "анекдот", "пожартуй"],
-}
-
-GREETINGS = {
-    "бадьорий": ["Привіт, {name}! Починаємо?", "Вітаю, {name}!"],
-    "спокійний": ["Привіт, {name}. Я слухаю.", "Добрий день, {name}."],
-    "веселий": ["Хей-хей, {name}!", "Привіт, {name}! Анекдот?"],
-}
-
-JOKES = [
-    "Баг — це не помилка, а фішка!",
-    "Чому програмісти люблять темну тему? Світло притягує баги!",
-]
-
-MOOD = random.choice(list(GREETINGS))
-USER = {}
+TIMEOUT = 30
+LAST_TOKEN_COUNT = 0
 
 
-def say(text):
-    print(f"{NAME}: ", end="")
-    for ch in text:
-        print(ch, end="", flush=True)
-        time.sleep(DELAY)
-    print()
+def load_env(path=".env"):
+    if not os.path.exists(path):
+        return
+    with open(path, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                name, value = line.split("=", 1)
+                os.environ.setdefault(name.strip(), value.strip())
 
 
-def load_user():
-    if not os.path.exists(USER_FILE):
-        return None
+load_env()
+
+API_BASE = os.environ.get(
+    "GEMINI_API_BASE",
+    "https://generativelanguage.googleapis.com"
+)
+API_KEY = os.environ.get("GEMINI_API_KEY", "")
+MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
+
+
+def ask_ai_mock(prompt):
+    global LAST_TOKEN_COUNT
+    LAST_TOKEN_COUNT = 0
+    return "(тестова відповідь) Я зараз без мережі, але уяви, що я відповів."
+
+
+def explain_error(response):
+    code = response.status_code
+    if code in {400, 401, 403}:
+        return "Проблема з ключем API."
+    if code == 404:
+        return "Модель не знайдено. Перевір GEMINI_MODEL."
+    if code == 429:
+        return "Ліміт вичерпано. Спробуй пізніше."
+    return f"Сервер повернув помилку {code}"
+
+
+def extract_text(data):
+    return data["candidates"][0]["content"]["parts"][0]["text"]
+
+
+def ask_ai(prompt):
+    global LAST_TOKEN_COUNT
+    LAST_TOKEN_COUNT = 0
+
+    if not API_KEY:
+        return ask_ai_mock(prompt)
+
+    url = f"{API_BASE}/v1beta/models/{MODEL}:generateContent"
+
+    headers = {
+        "x-goog-api-key": API_KEY,
+        "Content-Type": "application/json"
+    }
+
+    body = {
+        "contents": [
+            {
+                "role": "user",
+                "parts": [{"text": prompt}]
+            }
+        ]
+    }
+
     try:
-        with open(USER_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except (json.JSONDecodeError, OSError):
-        return None
+        response = requests.post(
+            url,
+            headers=headers,
+            json=body,
+            timeout=TIMEOUT
+        )
+    except requests.RequestException:
+        return ask_ai_mock(prompt)
+
+    if response.status_code != 200:
+        return explain_error(response)
+
+    try:
+        data = response.json()
+        LAST_TOKEN_COUNT = data.get(
+            "usageMetadata", {}
+        ).get("totalTokenCount", 0)
+
+        return extract_text(data)
+
+    except (KeyError, IndexError, ValueError):
+        return "Модель не повернула текст. Спробуй інакше."
 
 
-def save_user():
-    with open(USER_FILE, "w", encoding="utf-8") as f:
-        json.dump(USER, f, ensure_ascii=False, indent=2)
+def ask_ai_role(prompt, role):
+    new_prompt = f"Ти — {role}. {prompt}"
+    return ask_ai(new_prompt)
 
 
-def first_meeting():
-    say("Привіт! Ми ще не знайомі. Як тебе звати?")
-    name = input("Ти: ").strip() or "друже"
-
-    USER.update({
-        "name": name,
-        "favorite": None,
-        "color": None,
-        "visits": 1
-    })
-
-    save_user()
-    say(f"Приємно познайомитись, {name}! Я запам'ятаю.")
+def ask_ai_short(prompt):
+    new_prompt = (
+        prompt +
+        " Відповідай коротко, не більше ніж двома реченнями."
+    )
+    return ask_ai(new_prompt)
 
 
-def do_add_note(user_text):
-    parts = user_text.split(maxsplit=1)
-    if len(parts) < 2:
-        return "Що записати? Напиши: запиши купити хліб"
+print(f"{NAME}: Привіт! Я твій асистент.")
 
-    stamp = datetime.now().strftime("%d.%m %H.%M")
+while True:
+    print("\nОбери режим:")
+    print("1 — Звичайна відповідь")
+    print("2 — Відповідь у певній ролі")
+    print("3 — Коротка відповідь")
+    print("4 — Вихід")
 
-    with open(NOTES_FILE, "a", encoding="utf-8") as f:
-        f.write(f"{stamp} - {parts[1]}\n")
+    choice = input("Твій вибір: ")
 
-    return "Готово, нотатку збережено"
+    if choice == "4":
+        print(f"{NAME}: До зустрічі!")
+        break
 
+    if choice not in {"1", "2", "3"}:
+        print("Неправильний вибір.")
+        continue
 
-def do_read_notes(user_text):
-    if not os.path.exists(NOTES_FILE):
-        return "Нотаток поки немає"
+    prompt = input("Твоє запитання: ")
 
-    with open(NOTES_FILE, "r", encoding="utf-8") as f:
-        lines = f.read().strip().splitlines()
+    if choice == "1":
+        answer = ask_ai(prompt)
 
-    numbered = [f"{i}. {ln}" for i, ln in enumerate(lines, 1)]
-    return "Твої нотатки:\n" + "\n".join(numbered)
+    elif choice == "2":
+        role = input("Введи роль асистента: ")
+        answer = ask_ai_role(prompt, role)
 
-
-def do_clear_notes(user_text):
-    if os.path.exists(NOTES_FILE):
-        os.remove(NOTES_FILE)
-    return "Нотатки видалено"
-
-
-def do_greeting(user_text):
-    return random.choice(GREETINGS[MOOD]).format(name=USER["name"])
-
-
-def do_my_name(user_text):
-    return f"Тебе звати {USER['name']}"
-
-
-def do_favorite(user_text):
-    topic = user_text.lower().split("тема", 1)[1].strip(" —-:")
-    if not topic:
-        return "Напиши: моя улюблена тема — космос"
-
-    USER["favorite"] = topic
-    save_user()
-    return f"Запам'ятовую: тобі подобається {topic}."
-
-
-def do_color(user_text):
-    color = user_text.lower().split("колір", 1)[1].strip(" —-:")
-
-    if not color:
-        return "Напиши: мій улюблений колір — синій"
-
-    USER["color"] = color
-    save_user()
-    return f"Запам'ятала! Твій улюблений колір — {color}."
-
-
-def do_time(user_text):
-    return "Зараз " + datetime.now().strftime("%H:%M")
-
-
-def do_joke(user_text):
-    return random.choice(JOKES)
-
-
-def do_help(user_text):
-    return "Вмію: привіт, час, жарт, запиши, нотатки, ім'я, улюблена тема, улюблений колір, вихід."
-
-
-ACTIONS = {
-    "greeting": do_greeting,
-    "time": do_time,
-    "joke": do_joke,
-    "help": do_help,
-    "add_note": do_add_note,
-    "read_notes": do_read_notes,
-    "clear_notes": do_clear_notes,
-    "my_name": do_my_name,
-    "favorite": do_favorite,
-    "color": do_color,
-}
-
-
-def analyze(user_text):
-    text = user_text.lower()
-
-    for topic, words in TOPICS.items():
-        for word in words:
-            if word in text:
-                return topic
-
-    return "unknown"
-
-
-def main():
-    loaded = load_user()
-
-    if loaded is None:
-        first_meeting()
     else:
-        USER.update(loaded)
-        USER.setdefault("color", None)
-        USER["visits"] = USER.get("visits", 0) + 1
-        save_user()
+        answer = ask_ai_short(prompt)
 
-        say(f"З поверненням, {USER['name']}! Візит №{USER['visits']}.")
+    print(f"\n{NAME}: {answer}")
 
-        if USER.get("favorite"):
-            say(f"Пам'ятаю, тобі подобається {USER['favorite']}.")
-
-        if USER.get("color"):
-            say(f"Пам'ятаю, твій колір — {USER['color']}.")
-
-    say("Напиши <<допомога>>, щоб побачити команди.")
-
-    while True:
-        user_text = input("Ти: ")
-        topic = analyze(user_text)
-
-        if topic == "exit":
-            say("До зустрічі!")
-            break
-
-        action = ACTIONS.get(topic)
-
-        if action:
-            say(action(user_text))
-        else:
-            say("Цього я ще не вмію. Напиши <<допомога>>.")
-
-
-if __name__ == "__main__":
-    main()
-
-# Кінець програми
+    if API_KEY and LAST_TOKEN_COUNT:
+        print(f"Використано токенів: {LAST_TOKEN_COUNT}")
+    else:
+        print("Кількість токенів недоступна.")
